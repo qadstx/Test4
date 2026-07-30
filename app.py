@@ -55,20 +55,16 @@ def generate_esh_and_snubber(tip_row):
     target_std = np.random.uniform(target_std_min, target_std_max)
     
     for _ in range(1000):
-        # สุ่มจุดกึ่งกลางให้อยู่ในช่วงที่ปลอดภัย ไม่ให้ขอบล้นเกิน limit
         safe_min_mu = esh_min_limit + (max_diff_limit / 2)
         safe_max_mu = esh_max_limit - (max_diff_limit / 2)
         mu = np.random.uniform(safe_min_mu, safe_max_mu)
         
-        # สร้างข้อมูลแบบ Normal Distribution
         esh_values = np.random.normal(loc=mu, scale=target_std, size=num_samples)
         
-        # บังคับปรับ STD ให้ตรงเป้าหมายแบบ 100%
         curr_std = np.std(esh_values, ddof=1)
         if curr_std > 0:
             esh_values = (esh_values - np.mean(esh_values)) * (target_std / curr_std) + mu
             
-        # ตรวจสอบเงื่อนไขทั้งหมด
         val_max = np.max(esh_values)
         val_min = np.min(esh_values)
         diff = val_max - val_min
@@ -76,9 +72,8 @@ def generate_esh_and_snubber(tip_row):
         if diff <= max_diff_limit and val_min >= esh_min_limit and val_max <= esh_max_limit:
             break
             
-    # คำนวณ Snubber กลับไป (จากสูตรใน Excel ESH = Snubber - Tip)
     snubber_row = tip_row + esh_values
-    return snubber_row
+    return snubber_row, esh_values
 
 if not os.path.exists(TEMPLATE_FILE):
     st.error(f"❌ ไม่พบไฟล์ Template '{TEMPLATE_FILE}' ใน GitHub Repository")
@@ -95,42 +90,58 @@ else:
                 xls_upload = pd.ExcelFile(uploaded_file)
                 
                 distal_tip_matrix = []
-
-                # 1. ปรับชีท Distal Tip & Proximal Tip ให้ได้ Cpk 6-10
-                for sheet_name in ["Distal Tip", "Proximal Tip"]:
-                    if sheet_name in xls_upload.sheet_names and sheet_name in wb.sheetnames:
-                        raw_df = pd.read_excel(uploaded_file, sheet_name=sheet_name, header=None, nrows=20, usecols=range(10))
-                        ws = wb[sheet_name]
+                snubber_matrix = []
+                
+                # 1. ปรับชีท Distal Tip ให้ได้ Cpk 6-10
+                if "Distal Tip" in xls_upload.sheet_names and "Distal Tip" in wb.sheetnames:
+                    raw_df = pd.read_excel(uploaded_file, sheet_name="Distal Tip", header=None, nrows=20, usecols=range(10))
+                    ws = wb["Distal Tip"]
+                    
+                    for i in range(len(raw_df)):
+                        nominal_val = float(spec_df.iloc[i]["Nominal (in.)"])
+                        lsl_val = float(spec_df.iloc[i]["LSL"])
+                        usl_val = float(spec_df.iloc[i]["USL"])
                         
-                        for i in range(len(raw_df)):
-                            nominal_val = float(spec_df.iloc[i]["Nominal (in.)"])
-                            lsl_val = float(spec_df.iloc[i]["LSL"])
-                            usl_val = float(spec_df.iloc[i]["USL"])
-                            
-                            raw_row = raw_df.iloc[i, :10].values
-                            adj_row = adjust_tip_high_cpk(raw_row, nominal_val, usl_val, lsl_val, min_cpk=6.0, max_cpk=10.0)
-                            
-                            if sheet_name == "Distal Tip":
-                                distal_tip_matrix.append(adj_row)
-                                
-                            excel_row = i + 4
-                            for col_idx, val in enumerate(adj_row, start=3):
-                                ws.cell(row=excel_row, column=col_idx, value=round(float(val), 5))
+                        raw_row = raw_df.iloc[i, :10].values
+                        adj_row = adjust_tip_high_cpk(raw_row, nominal_val, usl_val, lsl_val, min_cpk=6.0, max_cpk=10.0)
+                        distal_tip_matrix.append(adj_row)
+                        
+                        excel_row = i + 4
+                        for col_idx, val in enumerate(adj_row, start=3):
+                            ws.cell(row=excel_row, column=col_idx, value=round(float(val), 5))
 
-                # 2. ปรับชีท Distal Snubber เพื่อล็อกค่า ESH
-                if "Distal Snubber" in wb.sheetnames:
+                # 2. ปรับชีท Distal Snubber เพื่อล็อกค่า ESH (Distal)
+                if "Distal Snubber" in wb.sheetnames and len(distal_tip_matrix) > 0:
                     ws_snubber = wb["Distal Snubber"]
                     
                     for i in range(20):
-                        # อ้างอิงจาก Distal Tip
                         ref_tip_row = distal_tip_matrix[i]
-                        
-                        # สร้าง Snubber ที่ผ่านเงื่อนไข ESH
-                        snubber_row = generate_esh_and_snubber(ref_tip_row)
+                        snubber_row, _ = generate_esh_and_snubber(ref_tip_row)
+                        snubber_matrix.append(snubber_row)
                         
                         excel_row = i + 4
                         for col_idx, val in enumerate(snubber_row, start=3):
                             ws_snubber.cell(row=excel_row, column=col_idx, value=round(float(val), 5))
+
+                # 3. ปรับชีท Proximal Tip และ ESH (Proximal) ให้เป็นบวกโดยใช้ Snubber เป็นฐานอ้างอิง
+                if "Proximal Tip" in wb.sheetnames and len(snubber_matrix) > 0:
+                    ws_proximal = wb["Proximal Tip"]
+                    
+                    for i in range(20):
+                        nominal_val = float(spec_df.iloc[i]["Nominal (in.)"])
+                        lsl_val = float(spec_df.iloc[i]["LSL"])
+                        usl_val = float(spec_df.iloc[i]["USL"])
+                        
+                        # สร้าง ESH Proximal ที่อยู่ในเกณฑ์บวก (0.00050 - 0.00120)
+                        dummy_row = np.zeros(10)
+                        _, esh_p_values = generate_esh_and_snubber(dummy_row)
+                        
+                        # คำนวณ Proximal Tip ย้อนกลับจาก Snubber เพื่อให้เมื่อ Excel นำไปลบกันแล้วได้ ESH เป็นบวก
+                        proximal_row = snubber_matrix[i] - esh_p_values
+                        
+                        excel_row = i + 4
+                        for col_idx, val in enumerate(proximal_row, start=3):
+                            ws_proximal.cell(row=excel_row, column=col_idx, value=round(float(val), 5))
 
                 # บันทึกไฟล์
                 output_buffer = io.BytesIO()
@@ -143,7 +154,7 @@ else:
                 st.download_button(
                     label="📥 ดาวน์โหลดไฟล์ Form ที่ปรับปรุงแล้ว (.xlsx)",
                     data=output_buffer,
-                    file_name="Processed_Form_Final.xlsx",
+                    file_name="Processed_Form_Positive.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 )
                 

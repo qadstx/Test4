@@ -16,13 +16,12 @@ st.set_page_config(
 def generate_demo_data():
     np.random.seed(42)
     points = [f"B{i}" for i in range(1, 41)]
-    
+
     # สร้างค่า Nominal จำลองให้คล้ายโครงสร้างจริง (B8/B9 คร่อม Datum B = 0)
     nominals = {}
     y_curr = -0.3280
     for i in range(1, 21):
         nominals[f"B{i}"] = round(y_curr, 4)
-        # B1->B2 ห่าง 0.0435, B2->B3 ห่าง 0.0402 สลับกัน
         y_curr += 0.0435 if i % 2 == 1 else 0.0402
 
     # B21-B40 เป็นแนวทางลาด (เลขคี่ลาดลง, เลขคู่ลาดขึ้น)
@@ -30,11 +29,9 @@ def generate_demo_data():
         offset = -0.0120 if i % 2 == 1 else 0.0120
         nominals[f"B{i+20}"] = round(nominals[f"B{i}"] + offset, 4)
 
-    rows = []
-    # จำลอง 2 วัน, 2 Cavity, วันละ 3 ชิ้น
     dates = ["30-Oct-26", "31-Oct-26"]
     cavs = ["Cav 1", "Cav 2"]
-    
+
     meta_cols = []
     for d in dates:
         for c in cavs:
@@ -51,22 +48,21 @@ def generate_demo_data():
             "Lower_Tol": -0.0015
         }
         for idx, (d, c, n) in enumerate(meta_cols):
-            # ใส่ความเบี้ยวจำลอง: ให้วันที่ 31-Oct-26 Cav 1 มีอาการขัดแย้งที่ B12 (ขึ้น) กับ B32 (ลง)
             noise = np.random.normal(0, 0.00045)
+            # จำลองเคสขัดแย้งที่ B12 (ขึ้น) กับ B32 (ลง) ในวันที่ 31-Oct-26 Cav 1
             if d == "31-Oct-26" and c == "Cav 1":
                 if p == "B12":
-                    noise = 0.0018   # หลุดบน (+0.0018)
+                    noise = 0.0018
                 elif p == "B32":
-                    noise = -0.0017  # หลุดล่าง (-0.0017) -> ขัดแย้งกัน!
+                    noise = -0.0017
                 elif p in ["B1", "B21"]:
-                    noise = -0.0014  # กว้างลงด้านล่าง
+                    noise = -0.0014
             col_key = f"{d} | {c} | n={n} (#{idx+1})"
             row_data[col_key] = round(nom + noise, 5)
         records.append(row_data)
 
     df_spec = pd.DataFrame(records)[["Point", "Nominal", "Upper_Tol", "Lower_Tol"]]
-    
-    # สร้างตาราง Metadata ของแต่ละคอลัมน์วัด
+
     sample_meta = []
     for idx, (d, c, n) in enumerate(meta_cols):
         col_key = f"{d} | {c} | n={n} (#{idx+1})"
@@ -76,17 +72,17 @@ def generate_demo_data():
 
     return df_spec, df_values, df_meta
 
-# --- 3. ฟังก์ชันอ่านไฟล์ Excel ตาม Format ของผู้ใช้ ---
+# --- 3. ฟังก์ชันอ่านไฟล์ Excel ---
 def parse_excel_dimension(uploaded_file):
     raw = pd.read_excel(uploaded_file, header=None)
-    
+
     # หาแถวที่มีคำว่า "Nominal" ในคอลัมน์ B (index 1)
     header_row_idx = None
     for idx, val in enumerate(raw.iloc[:, 1]):
         if isinstance(val, str) and "nominal" in val.lower():
             header_row_idx = idx
             break
-            
+
     if header_row_idx is None or header_row_idx < 2:
         raise ValueError("ไม่พบหัวตาราง 'Nominal' ในคอลัมน์ B หรือโครงสร้างแถวบน (Date / Cav) ไม่ครบตามรูปแบบ")
 
@@ -98,7 +94,6 @@ def parse_excel_dimension(uploaded_file):
     data_part = data_part[data_part.iloc[:, 0].notna()].copy()
     data_part.iloc[:, 0] = data_part.iloc[:, 0].astype(str).str.strip().str.upper()
 
-    # เฉพาะแถวที่เป็น B1 - B40
     valid_points = [f"B{i}" for i in range(1, 41)]
     data_part = data_part[data_part.iloc[:, 0].isin(valid_points)].copy()
 
@@ -118,19 +113,19 @@ def parse_excel_dimension(uploaded_file):
         col_series = pd.to_numeric(data_part.iloc[:, col_idx], errors="coerce")
         if col_series.isna().all():
             continue
-        
+
         d_val = date_row.iloc[offset]
         if isinstance(d_val, pd.Timestamp):
             d_str = d_val.strftime("%d-%b-%y")
         else:
             d_str = str(d_val).strip() if pd.notna(d_val) else "Unknown Date"
-            
+
         c_val = cav_row.iloc[offset]
         c_str = str(c_val).strip() if pd.notna(c_val) else "Unknown Cav"
-        
+
         s_val = sample_row.iloc[offset]
         s_str = str(int(s_val)) if isinstance(s_val, (int, float)) and pd.notna(s_val) else str(s_val).strip()
-        
+
         col_key = f"{d_str} | {c_str} | n={s_str} (Col {col_idx+1})"
         sample_meta.append({"col_key": col_key, "Date": d_str, "Cav": c_str, "Sample": s_str})
         val_dict[col_key] = col_series.values
@@ -145,7 +140,6 @@ def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ
     fig = go.Figure()
     pt = df_analysis.set_index("Point").to_dict("index")
 
-    # ตัดหางด้านขวาให้สั้นลงเพื่อให้ดูเป็นสัดส่วนและไม่รก
     x_tip = 0.0
     x_slope = 0.22
     x_recess = 0.36
@@ -201,7 +195,7 @@ def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ
             annotation_font=dict(color="#16A34A", size=11)
         )
 
-    # 2. วาดเส้น Nominal (สีเทาอ่อนบางๆ ไม่แย่งซีน)
+    # 2. วาดเส้น Nominal (สีเทาอ่อนบางๆ)
     fig.add_trace(go.Scatter(
         x=nom_x_all, y=nom_y_all,
         mode="lines",
@@ -221,7 +215,7 @@ def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ
 
     # 4. แยกจุด OK (เล็ก/จาง) กับจุด NG/Warning (ใหญ่/เด่น)
     df_vis = df_analysis[df_analysis["Point"].isin(visible_points)]
-    
+
     for group_name, statuses, m_size, m_opacity in [
         ("OK", ["OK"], 5, 0.55),
         ("Warning / NG", ["Warning", "NG"], 9, 1.0)
@@ -239,12 +233,11 @@ def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ
 
             color = "#DC2626" if row["Status"] == "NG" else ("#D97706" if row["Status"] == "Warning" else "#16A34A")
 
-            # เงื่อนไขการแสดงชื่อพ้อย
             show_this_label = (
                 label_mode == "ทั้งหมด"
                 or (label_mode == "เฉพาะ NG / Warning" and row["Status"] in ["NG", "Warning"])
             )
-            
+
             # จัดตำแหน่งชื่อไม่ให้ทับกัน: B1-20 ไว้ซ้าย, B21-40 เลขคู่ไว้ใต้เส้น เลขคี่ไว้เหนือเส้น
             if p_num <= 20:
                 pos = "middle left"
@@ -254,7 +247,12 @@ def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ
             mx.append(x_pos)
             my.append(y_pos)
             mcolors.append(color)
-            mtexts.append(f" {p_name} ({row['Deviation']:+.4f})" if (show_this_label and row["Status"] != "OK") else (p_name if show_this_label else ""))
+            if show_this_label and row["Status"] != "OK":
+                mtexts.append(f" {p_name} ({row['Deviation']:+.4f})")
+            elif show_this_label:
+                mtexts.append(p_name)
+            else:
+                mtexts.append("")
             tpos.append(pos)
             htexts.append(
                 f"<b>{p_name}</b> [{row['Status']}]<br>"
@@ -276,7 +274,6 @@ def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ
             name=group_name
         ))
 
-    # ปรับความสูงอัตโนมัติตามจำนวน Fin ที่เลือกดู
     num_shown = end_fin - start_fin + 1
     chart_height = 550 if num_shown <= 4 else 820
 
@@ -291,8 +288,7 @@ def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ
     )
     return fig
 
-
-# --- 4.1 ฟังก์ชันกราฟ Deviation 40 พ้อย (กวาดสายตาหาจุดเบี้ยวใน 1 วินาที) ---
+# --- 4.1 ฟังก์ชันกราฟแท่ง Deviation 40 พ้อย ---
 def build_deviation_chart(df_analysis):
     fig = go.Figure()
     colors = [
@@ -308,7 +304,6 @@ def build_deviation_chart(df_analysis):
         name="Deviation"
     ))
 
-    # วาดเส้นขอบ Upper / Lower Tolerance อ้างอิง
     tol_up = df_analysis["Upper_Tol"].abs().max()
     tol_lo = -df_analysis["Lower_Tol"].abs().max()
     fig.add_hline(y=tol_up, line_dash="dash", line_color="#DC2626", annotation_text=f"Upper Tol (+{tol_up:.4f})")
@@ -338,7 +333,6 @@ def analyze_points(df_spec, actual_series):
             return "No Data"
         if r["Actual"] > r["USL"] or r["Actual"] < r["LSL"]:
             return "NG"
-        # เตือนเมื่อเบี้ยวเกิน 80% ของ Tolerance
         tol_half = max(abs(r["Upper_Tol"]), abs(r["Lower_Tol"]), 1e-9)
         if abs(r["Deviation"]) >= 0.8 * tol_half:
             return "Warning"
@@ -346,7 +340,6 @@ def analyze_points(df_spec, actual_series):
 
     df["Status"] = df.apply(get_status, axis=1)
 
-    # ตรวจจับความขัดแย้งระหว่างจุดมุม (B1-B20) กับจุดทางลาด (B21-B40) บน Fin เดียวกัน
     pt_dev = df.set_index("Point")["Deviation"].to_dict()
     conflicts = []
     for i in range(1, 21):
@@ -354,9 +347,12 @@ def analyze_points(df_spec, actual_series):
         p_slope = f"B{i+20}"
         if p_corner in pt_dev and p_slope in pt_dev:
             d_c, d_s = pt_dev[p_corner], pt_dev[p_slope]
-            # ถ้าเบี้ยวคนละทิศทางและผลต่างรวมกันเกิน 0.0010 mm
             if (d_c * d_s < 0) and (abs(d_c - d_s) >= 0.0010):
-                direction = "แคบ/แหลมขึ้น" if (i % 2 == 0 and d_c > 0 and d_s < 0) or (i % 2 == 1 and d_c < 0 and d_s > 0) else "บาน/กว้างขึ้น"
+                direction = (
+                    "แคบ/แหลมขึ้น"
+                    if (i % 2 == 0 and d_c > 0 and d_s < 0) or (i % 2 == 1 and d_c < 0 and d_s > 0)
+                    else "บาน/กว้างขึ้น"
+                )
                 conflicts.append({
                     "Pair": f"{p_corner} vs {p_slope}",
                     "Corner_Dev": round(d_c, 5),
@@ -373,22 +369,25 @@ st.caption("ระบบจำลองรูปทรงหน้าตัด F
 with st.sidebar:
     st.header("1. ตั้งค่าและนำเข้าข้อมูล")
     selected_model = st.selectbox("เลือก Model", ["10-Fin Ramp (B1–B40)"])
-    
+
     data_source = st.radio("แหล่งข้อมูล", ["อัปโหลดไฟล์ Excel (.xlsx)", "ใช้ข้อมูลจำลอง (Demo)"])
-    
+
     uploaded_file = None
     if data_source == "อัปโหลดไฟล์ Excel (.xlsx)":
         uploaded_file = st.file_uploader("อัปโหลดไฟล์ Dimension Excel", type=["xlsx"])
 
     st.divider()
     st.header("2. ตั้งค่าการแสดงผล DWG")
-    scale_factor = st.slider("ตัวคูณขยายความเบี้ยว (Exaggeration)", min_value=1, max_value=100, value=25, step=5)
-    show_labels = st.checkbox("แสดงชื่อพ้อย (B1–B40)", value=True)
+    scale_factor = st.slider("ตัวคูณขยายความเบี้ยว (Scale)", min_value=1, max_value=25, value=8, step=1)
+    label_mode = st.selectbox("การแสดงชื่อพ้อย", ["เฉพาะ NG / Warning", "ทั้งหมด", "ซ่อน (ดูผ่าน Hover)"])
 
     st.divider()
     st.header("3. ตั้งค่า AI (Gemini API)")
-    # ดึงจาก Secrets ก่อน ถ้าไม่มีให้กรอกทดสอบใน Sidebar ได้
-    api_key = st.secrets.get("GEMINI_API_KEY", "") if hasattr(st, "secrets") else ""
+    try:
+        api_key = st.secrets.get("GEMINI_API_KEY", "")
+    except Exception:
+        api_key = ""
+
     if not api_key:
         api_key = st.text_input("Gemini API Key (ถ้ายังไม่ได้ใส่ใน Secrets)", type="password")
 
@@ -436,7 +435,10 @@ with col_f4:
         cols_to_avg = meta_filtered["col_key"].tolist()
         actual_series = df_values[cols_to_avg].mean(axis=1)
         active_label = f"Mean ({sel_date} | {sel_cav} | n={len(cols_to_avg)})"
-        st.markdown(f"<div style='padding-top:28px; color:#475569;'>กำลังเฉลี่ยจาก <b>{len(cols_to_avg)}</b> ชิ้นงาน</div>", unsafe_allow_html=True)
+        st.markdown(
+            f"<div style='padding-top:28px; color:#475569;'>กำลังเฉลี่ยจาก <b>{len(cols_to_avg)}</b> ชิ้นงาน</div>",
+            unsafe_allow_html=True
+        )
 
 # คำนวณค่าวิเคราะห์
 df_analysis, df_conflicts = analyze_points(df_spec, actual_series)
@@ -465,15 +467,32 @@ tab_sim, tab_table, tab_trend = st.tabs([
 # ================= TAB 1: SIMULATOR + AI =================
 with tab_sim:
     left_col, right_col = st.columns([1.4, 1.0])
-    
+
     with left_col:
         st.subheader(f"ภาพจำลองหน้าตัด Fin: {active_label}")
-        fig_dwg = build_fin_drawing(df_analysis, scale_factor=scale_factor, show_labels=show_labels, num_fins=10)
-        st.plotly_chart(fig_dwg, use_container_width=True)
+
+        c_view1, c_view2 = st.columns([1.2, 1.8])
+        with c_view1:
+            chart_type = st.radio("รูปแบบกราฟ", ["📐 หน้าตัด DWG", "📊 กราฟแท่ง Deviation"], horizontal=True)
+        with c_view2:
+            if chart_type == "📐 หน้าตัด DWG":
+                fin_range = st.slider("🔍 ซูมช่วง Fin (1=ล่างสุด, 10=บนสุด)", 1, 10, (1, 10))
+
+        if chart_type == "📐 หน้าตัด DWG":
+            fig_dwg = build_fin_drawing(
+                df_analysis,
+                scale_factor=scale_factor,
+                label_mode=label_mode,
+                fin_range=fin_range
+            )
+            st.plotly_chart(fig_dwg, use_container_width=True)
+        else:
+            fig_dev = build_deviation_chart(df_analysis)
+            st.plotly_chart(fig_dev, use_container_width=True)
 
     with right_col:
         st.subheader("🤖 AI วิเคราะห์รูปทรงและแนวโน้ม Process")
-        
+
         if not df_conflicts.empty:
             st.warning(f"⚠️ ตรวจพบจุดขัดแย้งระหว่างมุมกับทางลาด (Fin Conflict) จำนวน **{len(df_conflicts)}** คู่:")
             st.dataframe(df_conflicts, use_container_width=True, hide_index=True)
@@ -482,11 +501,9 @@ with tab_sim:
             if not api_key:
                 st.error("กรุณาใส่ Gemini API Key ใน Streamlit Secrets หรือช่องด้านซ้ายก่อนใช้งาน AI ครับ")
             else:
-                # เตรียมสรุปตัวเลขส่งให้ AI (Python คำนวณให้เป๊ะก่อน)
                 ng_rows = df_analysis[df_analysis["Status"] == "NG"][["Point", "Nominal", "Actual", "Deviation"]]
                 warn_rows = df_analysis[df_analysis["Status"] == "Warning"][["Point", "Deviation"]]
-                
-                # เช็กแนวโน้มการหดตัว/ขยายตัวจากล่างขึ้นบน (B1 -> B20)
+
                 corners = df_analysis[df_analysis["Point"].isin([f"B{i}" for i in range(1, 21)])]
                 bottom_avg = corners.head(6)["Deviation"].mean()
                 top_avg = corners.tail(6)["Deviation"].mean()
@@ -516,7 +533,11 @@ with tab_sim:
 """
                 with st.spinner("AI กำลังวิเคราะห์รูปทรงและแนวโน้ม..."):
                     try:
-                        client = genai.Client(api_key=api_key)
+                        if api_key.startswith("AQ."):
+                            client = genai.Client(vertexai=True, api_key=api_key)
+                        else:
+                            client = genai.Client(api_key=api_key)
+
                         resp = client.models.generate_content(
                             model="gemini-3.5-flash-lite",
                             contents=prompt,
@@ -529,7 +550,7 @@ with tab_sim:
 # ================= TAB 2: TABLE =================
 with tab_table:
     st.subheader("ตารางค่าการวัดทั้งหมด (B1–B40)")
-    
+
     def highlight_status(val):
         if val == "NG":
             return "background-color: #FEE2E2; color: #991B1B; font-weight: bold;"
@@ -543,7 +564,7 @@ with tab_table:
         "Nominal": "{:.5f}", "Actual": "{:.5f}", "Deviation": "{:+.5f}",
         "Upper_Tol": "{:+.5f}", "Lower_Tol": "{:+.5f}", "USL": "{:.5f}", "LSL": "{:.5f}"
     }).map(highlight_status, subset=["Status"])
-    
+
     st.dataframe(styled_df, use_container_width=True, height=600, hide_index=True)
 
 # ================= TAB 3: MULTI-DATE TREND =================
@@ -567,7 +588,7 @@ with tab_trend:
                     "Mean_Deviation": mean_d[p] - nom_p
                 })
         df_trend = pd.DataFrame(trend_records)
-        
+
         fig_trend = go.Figure()
         for p in sel_points_trend:
             sub = df_trend[df_trend["Point"] == p]

@@ -140,23 +140,24 @@ def parse_excel_dimension(uploaded_file):
 
     return df_spec, df_values, df_meta
 
-# --- 4. ฟังก์ชันวาดรูปจำลอง DWG หน้าตัด 10 Fin (Plotly) ---
-def build_fin_drawing(df_analysis, scale_factor=25.0, show_labels=True, num_fins=10):
+# --- 4. ฟังก์ชันวาดรูปจำลอง DWG แบบคลีน (รองรับซูมโซน + ไม่ทับกัน) ---
+def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ NG / Warning", fin_range=(1, 10)):
     fig = go.Figure()
-    
-    # สร้าง dict สำหรับดึงค่าเร็วๆ
     pt = df_analysis.set_index("Point").to_dict("index")
-    
-    # พิกัดแกน X สำหรับวาดโครงสร้าง Fin (สัดส่วนจำลองเหมือน CAD)
-    x_tip = 0.0         # ตำแหน่งมุมแหลม B1-B20
-    x_slope = 0.25      # ตำแหน่งปลายทางลาด B21-B40
-    x_recess = 0.42     # ผนังร่องด้านในระหว่าง B คี่ กับ B คู่
-    x_right = 0.85      # ขอบด้านขวาสุดของเส้น
+
+    # ตัดหางด้านขวาให้สั้นลงเพื่อให้ดูเป็นสัดส่วนและไม่รก
+    x_tip = 0.0
+    x_slope = 0.22
+    x_recess = 0.36
+    x_right = 0.55
 
     nom_x_all, nom_y_all = [], []
     act_x_all, act_y_all = [], []
+    visible_points = set()
+    y_coords_visible = []
 
-    for fin_idx in range(1, num_fins + 1):
+    start_fin, end_fin = fin_range
+    for fin_idx in range(start_fin, end_fin + 1):
         p_odd = f"B{2 * fin_idx - 1}"
         p_even = f"B{2 * fin_idx}"
         s_odd = f"B{2 * fin_idx - 1 + 20}"
@@ -164,6 +165,8 @@ def build_fin_drawing(df_analysis, scale_factor=25.0, show_labels=True, num_fins
 
         if not all(k in pt for k in [p_odd, p_even, s_odd, s_even]):
             continue
+
+        visible_points.update([p_odd, p_even, s_odd, s_even])
 
         # เส้น Nominal (สภาวะปกติ)
         nx = [x_right, x_slope, x_tip, x_recess, x_recess, x_tip, x_slope, x_right, None]
@@ -175,10 +178,10 @@ def build_fin_drawing(df_analysis, scale_factor=25.0, show_labels=True, num_fins
         nom_x_all.extend(nx)
         nom_y_all.extend(ny)
 
-        # เส้น Actual (ขยายความเบี้ยวตาม Scale)
         def y_scaled(p_name):
             return pt[p_name]["Nominal"] + (pt[p_name]["Deviation"] * scale_factor)
 
+        # เส้น Actual (ขยายความเบี้ยว)
         ax = [x_right, x_slope, x_tip, x_recess, x_recess, x_tip, x_slope, x_right, None]
         ay = [
             y_scaled(s_odd), y_scaled(s_odd), y_scaled(p_odd),
@@ -188,87 +191,137 @@ def build_fin_drawing(df_analysis, scale_factor=25.0, show_labels=True, num_fins
         act_x_all.extend(ax)
         act_y_all.extend(ay)
 
-    # 1. วาดเส้น Datum B (y = 0)
-    fig.add_hline(
-        y=0, line_width=2, line_color="#16A34A",
-        annotation_text="Datum B (0.0000)", annotation_position="bottom left",
-        annotation_font=dict(color="#16A34A", size=12)
-    )
+        y_coords_visible.extend([y for y in ny + ay if y is not None])
 
-    # 2. วาดเส้น Nominal (เส้นประ)
+    # 1. วาดเส้น Datum B (เฉพาะเมื่ออยู่ในช่วงที่ซูม)
+    if y_coords_visible and (min(y_coords_visible) <= 0 <= max(y_coords_visible)):
+        fig.add_hline(
+            y=0, line_width=1.5, line_color="#16A34A", line_dash="dot",
+            annotation_text="Datum B (0.0000)", annotation_position="bottom left",
+            annotation_font=dict(color="#16A34A", size=11)
+        )
+
+    # 2. วาดเส้น Nominal (สีเทาอ่อนบางๆ ไม่แย่งซีน)
     fig.add_trace(go.Scatter(
         x=nom_x_all, y=nom_y_all,
         mode="lines",
-        name="Nominal (Normal DWG)",
-        line=dict(color="#94A3B8", width=1.8, dash="dash"),
+        name="Nominal (Normal)",
+        line=dict(color="#CBD5E1", width=1.5, dash="dash"),
         hoverinfo="skip"
     ))
 
-    # 3. วาดเส้น Actual (เส้นทึบ)
+    # 3. วาดเส้น Actual (สีน้ำเงินคมชัด)
     fig.add_trace(go.Scatter(
         x=act_x_all, y=act_y_all,
         mode="lines",
         name=f"Actual (Scale x{int(scale_factor)})",
-        line=dict(color="#1D4ED8", width=2.5),
+        line=dict(color="#2563EB", width=2.2),
         hoverinfo="skip"
     ))
 
-    # 4. วางจุด Marker ของ B1-B40 แยกสีตามสถานะ Spec
-    marker_x, marker_y, marker_colors, marker_texts, hover_texts, text_positions = [], [], [], [], [], []
+    # 4. แยกจุด OK (เล็ก/จาง) กับจุด NG/Warning (ใหญ่/เด่น)
+    df_vis = df_analysis[df_analysis["Point"].isin(visible_points)]
+    
+    for group_name, statuses, m_size, m_opacity in [
+        ("OK", ["OK"], 5, 0.55),
+        ("Warning / NG", ["Warning", "NG"], 9, 1.0)
+    ]:
+        sub = df_vis[df_vis["Status"].isin(statuses)]
+        if sub.empty:
+            continue
 
-    for _, row in df_analysis.iterrows():
-        p_name = row["Point"]
-        p_num = int(p_name[1:])
-        x_pos = x_tip if p_num <= 20 else x_slope
-        y_pos = row["Nominal"] + (row["Deviation"] * scale_factor)
+        mx, my, mcolors, mtexts, htexts, tpos = [], [], [], [], [], []
+        for _, row in sub.iterrows():
+            p_name = row["Point"]
+            p_num = int(p_name[1:])
+            x_pos = x_tip if p_num <= 20 else x_slope
+            y_pos = row["Nominal"] + (row["Deviation"] * scale_factor)
 
-        if row["Status"] == "NG":
-            color = "#DC2626"  # แดง
-        elif row["Status"] == "Warning":
-            color = "#D97706"  # ส้ม
-        else:
-            color = "#16A34A"  # เขียว
+            color = "#DC2626" if row["Status"] == "NG" else ("#D97706" if row["Status"] == "Warning" else "#16A34A")
 
-        marker_x.append(x_pos)
-        marker_y.append(y_pos)
-        marker_colors.append(color)
-        marker_texts.append(p_name if show_labels else "")
-        text_positions.append("middle left" if p_num <= 20 else "top right")
+            # เงื่อนไขการแสดงชื่อพ้อย
+            show_this_label = (
+                label_mode == "ทั้งหมด"
+                or (label_mode == "เฉพาะ NG / Warning" and row["Status"] in ["NG", "Warning"])
+            )
+            
+            # จัดตำแหน่งชื่อไม่ให้ทับกัน: B1-20 ไว้ซ้าย, B21-40 เลขคู่ไว้ใต้เส้น เลขคี่ไว้เหนือเส้น
+            if p_num <= 20:
+                pos = "middle left"
+            else:
+                pos = "bottom right" if (p_num % 2 == 0) else "top right"
 
-        hover_texts.append(
-            f"<b>{p_name}</b> ({row['Status']})<br>"
-            f"Nominal: {row['Nominal']:.5f}<br>"
-            f"Actual: {row['Actual']:.5f}<br>"
-            f"Deviation: {row['Deviation']:+.5f}<br>"
-            f"Spec: [{row['LSL']:.5f}, {row['USL']:.5f}]"
-        )
+            mx.append(x_pos)
+            my.append(y_pos)
+            mcolors.append(color)
+            mtexts.append(f" {p_name} ({row['Deviation']:+.4f})" if (show_this_label and row["Status"] != "OK") else (p_name if show_this_label else ""))
+            tpos.append(pos)
+            htexts.append(
+                f"<b>{p_name}</b> [{row['Status']}]<br>"
+                f"Nominal: {row['Nominal']:.5f}<br>"
+                f"Actual: {row['Actual']:.5f}<br>"
+                f"Deviation: <b>{row['Deviation']:+.5f}</b><br>"
+                f"Spec: [{row['LSL']:.5f}, {row['USL']:.5f}]"
+            )
 
-    fig.add_trace(go.Scatter(
-        x=marker_x, y=marker_y,
-        mode="markers+text" if show_labels else "markers",
-        text=marker_texts,
-        textposition=text_positions,
-        textfont=dict(size=10, color="#334155"),
-        marker=dict(size=8, color=marker_colors, line=dict(width=1, color="white")),
-        hovertext=hover_texts,
-        hoverinfo="text",
-        name="Measured Points"
-    ))
+        fig.add_trace(go.Scatter(
+            x=mx, y=my,
+            mode="markers+text",
+            text=mtexts,
+            textposition=tpos,
+            textfont=dict(size=10, color="#0F172A"),
+            marker=dict(size=m_size, color=mcolors, opacity=m_opacity, line=dict(width=1, color="white")),
+            hovertext=htexts,
+            hoverinfo="text",
+            name=group_name
+        ))
+
+    # ปรับความสูงอัตโนมัติตามจำนวน Fin ที่เลือกดู
+    num_shown = end_fin - start_fin + 1
+    chart_height = 550 if num_shown <= 4 else 820
 
     fig.update_layout(
-        height=780,
+        height=chart_height,
         plot_bgcolor="#FFFFFF",
         paper_bgcolor="#FFFFFF",
-        margin=dict(l=40, r=30, t=40, b=30),
+        margin=dict(l=40, r=20, t=35, b=25),
         legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="right", x=1),
-        xaxis=dict(
-            showgrid=False, zeroline=False, showticklabels=False,
-            range=[-0.22, 0.95]
-        ),
-        yaxis=dict(
-            title="Distance from Datum B (mm)",
-            showgrid=True, gridcolor="#F1F5F9", zeroline=False
-        )
+        xaxis=dict(showgrid=False, zeroline=False, showticklabels=False, range=[-0.15, 0.65]),
+        yaxis=dict(title="Distance from Datum B (mm)", showgrid=True, gridcolor="#F8FAFC", zeroline=False)
+    )
+    return fig
+
+
+# --- 4.1 ฟังก์ชันกราฟ Deviation 40 พ้อย (กวาดสายตาหาจุดเบี้ยวใน 1 วินาที) ---
+def build_deviation_chart(df_analysis):
+    fig = go.Figure()
+    colors = [
+        "#DC2626" if s == "NG" else ("#D97706" if s == "Warning" else "#3B82F6")
+        for s in df_analysis["Status"]
+    ]
+
+    fig.add_trace(go.Bar(
+        x=df_analysis["Point"],
+        y=df_analysis["Deviation"],
+        marker_color=colors,
+        hovertemplate="<b>%{x}</b><br>Deviation: %{y:+.5f} mm<extra></extra>",
+        name="Deviation"
+    ))
+
+    # วาดเส้นขอบ Upper / Lower Tolerance อ้างอิง
+    tol_up = df_analysis["Upper_Tol"].abs().max()
+    tol_lo = -df_analysis["Lower_Tol"].abs().max()
+    fig.add_hline(y=tol_up, line_dash="dash", line_color="#DC2626", annotation_text=f"Upper Tol (+{tol_up:.4f})")
+    fig.add_hline(y=tol_lo, line_dash="dash", line_color="#DC2626", annotation_text=f"Lower Tol ({tol_lo:.4f})")
+    fig.add_hline(y=0, line_color="#64748B", line_width=1)
+
+    fig.update_layout(
+        height=380,
+        plot_bgcolor="#FFFFFF",
+        paper_bgcolor="#FFFFFF",
+        margin=dict(l=40, r=20, t=30, b=40),
+        yaxis_title="Deviation from Nominal (mm)",
+        xaxis=dict(tickangle=-45, tickfont=dict(size=10))
     )
     return fig
 

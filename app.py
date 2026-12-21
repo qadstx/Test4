@@ -24,9 +24,9 @@ def generate_demo_data():
         nominals[f"B{i}"] = round(y_curr, 4)
         y_curr += 0.0435 if i % 2 == 1 else 0.0402
 
-    # B21-B40 เป็นแนวทางลาด (เลขคี่ลาดลง, เลขคู่ลาดขึ้น)
+    # B21-B40 เป็นจุดวัดบนทางลาด (เลขคี่ลาดลง, เลขคู่ลาดขึ้น)
     for i in range(1, 21):
-        offset = -0.0120 if i % 2 == 1 else 0.0120
+        offset = -0.0085 if i % 2 == 1 else 0.0085
         nominals[f"B{i+20}"] = round(nominals[f"B{i}"] + offset, 4)
 
     dates = ["30-Oct-26", "31-Oct-26"]
@@ -135,15 +135,20 @@ def parse_excel_dimension(uploaded_file):
 
     return df_spec, df_values, df_meta
 
-# --- 4. ฟังก์ชันวาดรูปจำลอง DWG แบบคลีน (รองรับซูมโซน + ไม่ทับกัน) ---
+# --- 4. ฟังก์ชันวาดรูปจำลอง DWG (วาง B21-B40 ตรงกึ่งกลางทางลาด) ---
 def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ NG / Warning", fin_range=(1, 10)):
     fig = go.Figure()
     pt = df_analysis.set_index("Point").to_dict("index")
 
+    # พิกัดแกน X: B1-B20 อยู่ที่ x_tip, B21-B40 อยู่บนทางลาดที่ x_mid
     x_tip = 0.0
-    x_slope = 0.22
+    x_mid = 0.13        # ตำแหน่งกากบาทบนเส้นเอียง (B21-B40)
+    x_flat = 0.22       # ปลายทางลาดที่เปลี่ยนเป็นเส้นแนวนอน
     x_recess = 0.36
     x_right = 0.55
+
+    # สัดส่วนขยายเส้นเอียงจาก x_tip ผ่าน x_mid ไปยัง x_flat ให้เป็นเส้นตรงเดียวกัน
+    slope_extend = (x_flat - x_tip) / (x_mid - x_tip)
 
     nom_x_all, nom_y_all = [], []
     act_x_all, act_y_all = [], []
@@ -162,25 +167,41 @@ def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ
 
         visible_points.update([p_odd, p_even, s_odd, s_even])
 
-        # เส้น Nominal (สภาวะปกติ)
-        nx = [x_right, x_slope, x_tip, x_recess, x_recess, x_tip, x_slope, x_right, None]
+        # --- เส้น Nominal (สภาวะปกติ) ---
+        ny_tip_odd = pt[p_odd]["Nominal"]
+        ny_mid_odd = pt[s_odd]["Nominal"]
+        ny_flat_odd = ny_tip_odd + (ny_mid_odd - ny_tip_odd) * slope_extend
+
+        ny_tip_even = pt[p_even]["Nominal"]
+        ny_mid_even = pt[s_even]["Nominal"]
+        ny_flat_even = ny_tip_even + (ny_mid_even - ny_tip_even) * slope_extend
+
+        nx = [x_right, x_flat, x_mid, x_tip, x_recess, x_recess, x_tip, x_mid, x_flat, x_right, None]
         ny = [
-            pt[s_odd]["Nominal"], pt[s_odd]["Nominal"], pt[p_odd]["Nominal"],
-            pt[p_odd]["Nominal"], pt[p_even]["Nominal"], pt[p_even]["Nominal"],
-            pt[s_even]["Nominal"], pt[s_even]["Nominal"], None
+            ny_flat_odd, ny_flat_odd, ny_mid_odd, ny_tip_odd,
+            ny_tip_odd, ny_tip_even, ny_tip_even, ny_mid_even,
+            ny_flat_even, ny_flat_even, None
         ]
         nom_x_all.extend(nx)
         nom_y_all.extend(ny)
 
+        # --- เส้น Actual (ขยายความเบี้ยว) ---
         def y_scaled(p_name):
             return pt[p_name]["Nominal"] + (pt[p_name]["Deviation"] * scale_factor)
 
-        # เส้น Actual (ขยายความเบี้ยว)
-        ax = [x_right, x_slope, x_tip, x_recess, x_recess, x_tip, x_slope, x_right, None]
+        ay_tip_odd = y_scaled(p_odd)
+        ay_mid_odd = y_scaled(s_odd)
+        ay_flat_odd = ay_tip_odd + (ay_mid_odd - ay_tip_odd) * slope_extend
+
+        ay_tip_even = y_scaled(p_even)
+        ay_mid_even = y_scaled(s_even)
+        ay_flat_even = ay_tip_even + (ay_mid_even - ay_tip_even) * slope_extend
+
+        ax = [x_right, x_flat, x_mid, x_tip, x_recess, x_recess, x_tip, x_mid, x_flat, x_right, None]
         ay = [
-            y_scaled(s_odd), y_scaled(s_odd), y_scaled(p_odd),
-            y_scaled(p_odd), y_scaled(p_even), y_scaled(p_even),
-            y_scaled(s_even), y_scaled(s_even), None
+            ay_flat_odd, ay_flat_odd, ay_mid_odd, ay_tip_odd,
+            ay_tip_odd, ay_tip_even, ay_tip_even, ay_mid_even,
+            ay_flat_even, ay_flat_even, None
         ]
         act_x_all.extend(ax)
         act_y_all.extend(ay)
@@ -213,7 +234,7 @@ def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ
         hoverinfo="skip"
     ))
 
-    # 4. แยกจุด OK (เล็ก/จาง) กับจุด NG/Warning (ใหญ่/เด่น)
+    # 4. วางจุด Marker: B1-B20 ที่ x_tip, B21-B40 ที่ x_mid (บนเส้นเอียง)
     df_vis = df_analysis[df_analysis["Point"].isin(visible_points)]
 
     for group_name, statuses, m_size, m_opacity in [
@@ -228,7 +249,7 @@ def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ
         for _, row in sub.iterrows():
             p_name = row["Point"]
             p_num = int(p_name[1:])
-            x_pos = x_tip if p_num <= 20 else x_slope
+            x_pos = x_tip if p_num <= 20 else x_mid
             y_pos = row["Nominal"] + (row["Deviation"] * scale_factor)
 
             color = "#DC2626" if row["Status"] == "NG" else ("#D97706" if row["Status"] == "Warning" else "#16A34A")
@@ -238,10 +259,10 @@ def build_fin_drawing(df_analysis, scale_factor=8.0, label_mode="เฉพาะ
                 or (label_mode == "เฉพาะ NG / Warning" and row["Status"] in ["NG", "Warning"])
             )
 
-            # จัดตำแหน่งชื่อไม่ให้ทับกัน: B1-20 ไว้ซ้าย, B21-40 เลขคู่ไว้ใต้เส้น เลขคี่ไว้เหนือเส้น
             if p_num <= 20:
                 pos = "middle left"
             else:
+                # เลขคี่ (ลาดลง) วางชื่อด้านบนขวา, เลขคู่ (ลาดขึ้น) วางชื่อด้านล่างขวา เพื่อไม่ให้ทับเส้นเอียง
                 pos = "bottom right" if (p_num % 2 == 0) else "top right"
 
             mx.append(x_pos)
@@ -533,11 +554,7 @@ with tab_sim:
 """
                 with st.spinner("AI กำลังวิเคราะห์รูปทรงและแนวโน้ม..."):
                     try:
-                        if api_key.startswith("AQ."):
-                            client = genai.Client(vertexai=True, api_key=api_key)
-                        else:
-                            client = genai.Client(api_key=api_key)
-
+                        client = genai.Client(api_key=api_key)
                         resp = client.models.generate_content(
                             model="gemini-3.5-flash-lite",
                             contents=prompt,

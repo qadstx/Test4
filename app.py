@@ -134,8 +134,8 @@ def parse_excel_dimension(uploaded_file):
 
     return df_spec, df_values, df_meta
 
-# --- 4. ฟังก์ชันวาดรูปจำลอง DWG (ป้องกันเส้นซ้อนกัน + แสดงชื่อพ้อย B1-B40 ครบ) ---
-def build_fin_drawing(df_analysis, scale_factor=6.0, label_mode="ทั้งหมด", fin_range=(1, 10)):
+# --- 4. ฟังก์ชันวาดรูปจำลอง DWG (ป้องกันเส้นซ้อนกัน + ปรับความอ้วนยาวตามจำนวน Fin) ---
+def build_fin_drawing(df_analysis, scale_factor=6.0, label_mode="ทั้งหมด", fin_range=(1, 10), px_per_fin=200):
     fig = go.Figure()
     pt = df_analysis.set_index("Point").to_dict("index")
 
@@ -156,7 +156,6 @@ def build_fin_drawing(df_analysis, scale_factor=6.0, label_mode="ทั้งห
     def y_scaled(p_name):
         return pt[p_name]["Nominal"] + (pt[p_name]["Deviation"] * scale_factor)
 
-    # คำนวณพิกัดของแต่ละ Fin ก่อน
     for fin_idx in range(start_fin, end_fin + 1):
         p_odd = f"B{2 * fin_idx - 1}"
         p_even = f"B{2 * fin_idx}"
@@ -177,7 +176,7 @@ def build_fin_drawing(df_analysis, scale_factor=6.0, label_mode="ทั้งห
         ny_mid_even = pt[s_even]["Nominal"]
         ny_flat_even = ny_tip_even + (ny_mid_even - ny_tip_even) * slope_ext_nom
 
-        # Actual (เลื่อนระดับ flat ตามความเบี้ยวของพ้อยทางลาดโดยตรง ไม่คูณขยายซ้ำ)
+        # Actual
         ay_tip_odd = y_scaled(p_odd)
         ay_mid_odd = y_scaled(s_odd)
         ay_flat_odd = ny_flat_odd + (pt[s_odd]["Deviation"] * scale_factor)
@@ -200,19 +199,16 @@ def build_fin_drawing(df_analysis, scale_factor=6.0, label_mode="ทั้งห
         f_low = fins_geom[sorted_fins[idx]]
         f_high = fins_geom[sorted_fins[idx + 1]]
 
-        # เช็กขอบเส้นแนวนอน (flat)
         if f_high["ay_flat_odd"] - f_low["ay_flat_even"] < min_visual_gap:
             mid_y = (f_high["ay_flat_odd"] + f_low["ay_flat_even"]) / 2.0
             f_low["ay_flat_even"] = mid_y - (min_visual_gap / 2.0)
             f_high["ay_flat_odd"] = mid_y + (min_visual_gap / 2.0)
 
-        # เช็กจุดบนทางลาด (mid)
         if f_high["ay_mid_odd"] - f_low["ay_mid_even"] < min_visual_gap:
             mid_y = (f_high["ay_mid_odd"] + f_low["ay_mid_even"]) / 2.0
             f_low["ay_mid_even"] = mid_y - (min_visual_gap / 2.0)
             f_high["ay_mid_odd"] = mid_y + (min_visual_gap / 2.0)
 
-    # เก็บพิกัดจุดที่ผ่าน Non-Crossing Guard แล้วสำหรับวาง Marker
     marker_y_map = {}
     nom_x_all, nom_y_all = [], []
     act_x_all, act_y_all = [], []
@@ -245,7 +241,7 @@ def build_fin_drawing(df_analysis, scale_factor=6.0, label_mode="ทั้งห
 
         y_coords_visible.extend([y for y in ny + ay if y is not None])
 
-    # 1. วาดเส้น Datum B (เฉพาะเมื่ออยู่ในช่วงที่ซูม)
+    # 1. วาดเส้น Datum B
     if y_coords_visible and (min(y_coords_visible) <= 0 <= max(y_coords_visible)):
         fig.add_hline(
             y=0, line_width=1.5, line_color="#16A34A", line_dash="dot",
@@ -275,8 +271,8 @@ def build_fin_drawing(df_analysis, scale_factor=6.0, label_mode="ทั้งห
     df_vis = df_analysis[df_analysis["Point"].isin(visible_points)]
 
     for group_name, statuses, m_size, m_opacity, font_sz, font_col in [
-        ("OK", ["OK"], 6, 0.8, 9, "#475569"),
-        ("Warning / NG", ["Warning", "NG"], 9, 1.0, 10, "#B91C1C")
+        ("OK", ["OK"], 6, 0.8, 10, "#475569"),
+        ("Warning / NG", ["Warning", "NG"], 9, 1.0, 11, "#B91C1C")
     ]:
         sub = df_vis[df_vis["Status"].isin(statuses)]
         if sub.empty:
@@ -302,7 +298,6 @@ def build_fin_drawing(df_analysis, scale_factor=6.0, label_mode="ทั้งห
                 pos = "middle left"
                 lbl = f"{p_name} " if row["Status"] == "OK" else f"{p_name} ({row['Deviation']:+.4f}) "
             else:
-                # วางชื่อหนีออกจากช่องแคบระหว่าง Fin: เลขคี่อยู่บนขวา, เลขคู่อยู่ล่างขวา
                 pos = "bottom right" if (p_num % 2 == 0) else "top right"
                 lbl = f" {p_name}" if row["Status"] == "OK" else f" {p_name} ({row['Deviation']:+.4f})"
 
@@ -331,8 +326,9 @@ def build_fin_drawing(df_analysis, scale_factor=6.0, label_mode="ทั้งห
             name=group_name
         ))
 
+    # คำนวณความสูงกราฟตามจำนวน Fin เพื่อให้แต่ละ Fin อ้วนเท่ากันตลอดไม่ว่าจะดู 1 หรือ 10 Fin
     num_shown = end_fin - start_fin + 1
-    chart_height = 580 if num_shown <= 4 else 880
+    chart_height = max(450, num_shown * px_per_fin + 80)
 
     fig.update_layout(
         height=chart_height,
@@ -437,6 +433,7 @@ with st.sidebar:
     st.header("2. ตั้งค่าการแสดงผล DWG")
     scale_factor = st.slider("ตัวคูณขยายความเบี้ยว (Scale)", min_value=1, max_value=20, value=6, step=1)
     label_mode = st.selectbox("การแสดงชื่อพ้อย", ["ทั้งหมด", "เฉพาะ NG / Warning", "ซ่อน (ดูผ่าน Hover)"])
+    px_per_fin = st.slider("ความสูงต่อ 1 Fin (ยิ่งมากยิ่งอ้วนยาว)", min_value=100, max_value=320, value=200, step=20)
 
     st.divider()
     st.header("3. ตั้งค่า AI (Gemini API)")
@@ -540,7 +537,8 @@ with tab_sim:
                 df_analysis,
                 scale_factor=scale_factor,
                 label_mode=label_mode,
-                fin_range=fin_range
+                fin_range=fin_range,
+                px_per_fin=px_per_fin
             )
             st.plotly_chart(fig_dwg, use_container_width=True)
         else:
